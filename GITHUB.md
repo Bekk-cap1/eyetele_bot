@@ -119,7 +119,7 @@ workflow**.
 
 | Что | Как |
 |---|---|
-| Обновить вручную | на сервере `bash ~/tg-anti-delete/update.sh` или на GitHub **Run workflow** |
+| Обновить вручную | в боте `/admin` → **🔄 Обновить бота** (или `/update`); на сервере `bash ~/tg-anti-delete/update.sh`; на GitHub **Run workflow** |
 | Журнал обновлений на сервере | `journalctl -u tg-anti-delete-update -n 30` |
 | Красный ❌ в Actions | откройте его — там видно, что пошло не так; бот при этом работает на прежней версии |
 | Сменился IP сервера | обновите секрет `SERVER_HOST` |

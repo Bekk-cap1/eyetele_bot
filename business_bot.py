@@ -38,6 +38,8 @@ TRIAL_DAYS = int(os.getenv("TRIAL_DAYS", "7") or 0)
 SUPPORT_CONTACT = os.getenv("SUPPORT_CONTACT", "")  # например @my_username
 SUB_SECONDS = 30 * 86400        # Telegram Stars поддерживает только 30 дней
 RENEW_GRACE = 6 * 3600          # запас на автопродление подписки
+APP_DIR = os.path.dirname(os.path.abspath(__file__))
+UPDATE_UNIT = os.getenv("UPDATE_UNIT", "tg-anti-delete-update.service")
 NOTIFY_OWN = os.getenv("NOTIFY_OWN", "false").lower() in ("1", "true", "yes")
 RETENTION_DAYS = int(os.getenv("RETENTION_DAYS", "30"))
 LANGUAGE = os.getenv("LANGUAGE", "ru").lower()  # ru или uz
@@ -90,7 +92,20 @@ TEXTS = {
                    "rejected": "❌ отклонён"},
         "admin_users_title": "👥 <b>Пользователи: {n}</b>",
         "admin_users_empty": "Пока никто не подавал заявок.",
-        "admin_hint": "\n\n👑 Вы администратор. /users — пользователи и заявки.",
+        "admin_hint": "\n\n👑 Вы администратор. /admin — панель управления.",
+        "admin_panel": "👑 <b>Панель администратора</b>\nВерсия: <code>{version}</code>",
+        "btn_users": "👥 Пользователи",
+        "btn_update": "🔄 Обновить бота",
+        "update_checking": "🔄 Проверяю обновления на GitHub…",
+        "update_none": "✅ Обновлений нет. Текущая версия: <code>{version}</code>",
+        "update_failed": "❌ Не удалось обновить:\n<code>{err}</code>",
+        "update_busy": "⏳ Обновление уже идёт…",
+        "update_no_git": "Автообновление не настроено: папка бота не связана с GitHub "
+                         "(см. GITHUB.md).",
+        "cmd_admin": "Панель администратора",
+        "cmd_users": "Пользователи и заявки",
+        "cmd_update": "Обновить бота с GitHub",
+        "cmd_give": "Выдать дни: /give ID ДНИ",
         "not_admin": "Только для администратора.",
         "trial_info": "\n\n🎁 Пробный период: {days} дн., до {date}.\n"
                       "Потом подписка — {price} ⭐ в месяц.",
@@ -180,8 +195,20 @@ TEXTS = {
                    "rejected": "❌ rad etilgan"},
         "admin_users_title": "👥 <b>Foydalanuvchilar: {n}</b>",
         "admin_users_empty": "Hozircha hech kim so‘rov yubormagan.",
-        "admin_hint": "\n\n👑 Siz administratorsiz. /users — foydalanuvchilar va "
-                      "so‘rovlar.",
+        "admin_hint": "\n\n👑 Siz administratorsiz. /admin — boshqaruv paneli.",
+        "admin_panel": "👑 <b>Administrator paneli</b>\nVersiya: <code>{version}</code>",
+        "btn_users": "👥 Foydalanuvchilar",
+        "btn_update": "🔄 Botni yangilash",
+        "update_checking": "🔄 GitHub’da yangilanishlar tekshirilmoqda…",
+        "update_none": "✅ Yangilanish yo‘q. Joriy versiya: <code>{version}</code>",
+        "update_failed": "❌ Yangilab bo‘lmadi:\n<code>{err}</code>",
+        "update_busy": "⏳ Yangilanish allaqachon ketmoqda…",
+        "update_no_git": "Avtoyangilanish sozlanmagan: bot papkasi GitHub bilan "
+                         "bog‘lanmagan (GITHUB.md ga qarang).",
+        "cmd_admin": "Administrator paneli",
+        "cmd_users": "Foydalanuvchilar va so‘rovlar",
+        "cmd_update": "Botni GitHub’dan yangilash",
+        "cmd_give": "Kun berish: /give ID KUN",
         "not_admin": "Faqat administrator uchun.",
         "trial_info": "\n\n🎁 Sinov muddati: {days} kun, {date} gacha.\n"
                       "Keyin obuna — oyiga {price} ⭐.",
@@ -661,6 +688,14 @@ class BusinessAntiDelete:
             return
         parts = cb.data.split(":")
         action, uid = parts[1], int(parts[2])
+        if action == "panel_users":
+            await cb.answer()
+            await self.send_users_list(cb.message.answer)
+            return
+        if action == "update":
+            await cb.answer()
+            await self.run_update(cb.message.answer)
+            return
         if action == "days":  # спросить, сколько дней выдать
             u = self.db.user(uid)
             if u is None:
@@ -726,22 +761,95 @@ class BusinessAntiDelete:
             pass
         await cb.answer(done)
 
+    # ---------- панель админа и обновление ----------
+
+    @staticmethod
+    async def run_cmd(*args, timeout: float = 30) -> tuple:
+        """Запустить команду, вернуть (код, вывод)."""
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *args, cwd=APP_DIR, stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.STDOUT)
+            out, _ = await asyncio.wait_for(proc.communicate(), timeout)
+            return proc.returncode, out.decode(errors="replace").strip()
+        except Exception as e:
+            return -1, str(e)
+
+    async def version(self) -> str:
+        code, out = await self.run_cmd("git", "log", "-1", "--format=%h · %cd",
+                                       "--date=format:%d.%m.%Y %H:%M")
+        return out if code == 0 and out else "—"
+
+    async def send_admin_panel(self, chat_id: int):
+        kb = InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text=T["btn_users"], callback_data="adm:panel_users:0"),
+            InlineKeyboardButton(text=T["btn_update"], callback_data="adm:update:0"),
+        ]])
+        await self.safe_send(chat_id, T["admin_panel"].format(
+            version=html.escape(await self.version())), reply_markup=kb)
+
+    async def on_admin_cmd(self, m: Message):
+        if m.from_user.id != ADMIN_ID:
+            await m.answer(T["not_admin"])
+            return
+        await self.send_admin_panel(m.chat.id)
+
+    async def on_update_cmd(self, m: Message):
+        if m.from_user.id != ADMIN_ID:
+            await m.answer(T["not_admin"])
+            return
+        await self.run_update(m.answer)
+
+    async def run_update(self, reply):
+        """Запускает update.sh через отдельную systemd-службу, чтобы перезапуск
+        бота не оборвал само обновление. Если обновление было — бот перезапустится
+        и сообщит о нём (announce_update); иначе ответим, что обновлений нет."""
+        if not os.path.isdir(os.path.join(APP_DIR, ".git")):
+            await reply(T["update_no_git"])
+            return
+        _, state = await self.run_cmd("systemctl", "is-active", UPDATE_UNIT)
+        if state in ("activating", "active"):
+            await reply(T["update_busy"])
+            return
+        await reply(T["update_checking"])
+        code, out = await self.run_cmd("sudo", "-n", "systemctl", "start", "--no-block",
+                                       UPDATE_UNIT)
+        if code != 0:
+            await reply(T["update_failed"].format(err=html.escape(out[-800:])))
+            return
+        state = "activating"
+        for _ in range(90):  # до 3 минут
+            await asyncio.sleep(2)
+            _, state = await self.run_cmd("systemctl", "is-active", UPDATE_UNIT)
+            if state not in ("activating", "active"):
+                break
+        # Если обновление установилось, сюда мы уже не дойдём: бот перезапущен.
+        if state == "failed":
+            _, log_tail = await self.run_cmd("sudo", "-n", "journalctl", "-u", UPDATE_UNIT,
+                                             "-n", "8", "--no-pager", "-o", "cat")
+            await reply(T["update_failed"].format(err=html.escape(log_tail[-800:])))
+        else:
+            await reply(T["update_none"].format(version=html.escape(await self.version())))
+
     async def on_users_cmd(self, m: Message):
         if m.from_user.id != ADMIN_ID:
             await m.answer(T["not_admin"])
             return
+        await self.send_users_list(m.answer)
+
+    async def send_users_list(self, answer):
         users = self.db.users()
         if not users:
-            await m.answer(T["admin_users_empty"])
+            await answer(T["admin_users_empty"])
             return
-        await m.answer(T["admin_users_title"].format(n=len(users)))
+        await answer(T["admin_users_title"].format(n=len(users)))
         for u in users:
             status = T["status"][u["status"]]
             if PRICE_STARS and u["status"] == "approved":
                 until = self.shown_until(u)
                 status += " · " + (T["until"].format(date=fmt_time(until)) if until
                                    else "—")
-            await m.answer(
+            await answer(
                 T["admin_user"].format(user=self.user_label(u["user_id"], u["name"], u["username"]),
                                        id=u["user_id"], status=status),
                 reply_markup=self.admin_keyboard(u["user_id"], u["status"]),
@@ -927,6 +1035,8 @@ async def main():
     dp.message.register(app.on_users_cmd, Command("users"))
     dp.message.register(app.on_status, Command("status"))
     dp.message.register(app.on_give_cmd, Command("give"))
+    dp.message.register(app.on_admin_cmd, Command("admin"))
+    dp.message.register(app.on_update_cmd, Command("update"))
     if ADMIN_ID:
         dp.message.register(app.on_days_text, F.from_user.id == ADMIN_ID,
                             F.text.regexp(r"^\d{1,4}$"))
@@ -946,6 +1056,12 @@ async def main():
         from aiogram.types import BotCommand
         await bot.set_my_commands([BotCommand(command=c, description=T[f"cmd_{c}"])
                                    for c in ("start", "status", "paysupport")])
+        if ADMIN_ID:  # у админа в меню свои команды
+            from aiogram.types import BotCommandScopeChat
+            await bot.set_my_commands(
+                [BotCommand(command=c, description=T[f"cmd_{c}"])
+                 for c in ("admin", "users", "update", "give", "status")],
+                scope=BotCommandScopeChat(chat_id=ADMIN_ID))
     except Exception as e:
         log.warning("Не удалось установить меню команд: %s", e)
     if ADMIN_ID == 0:
