@@ -1,0 +1,34 @@
+# При каждом push в main GitHub подключается к серверу по SSH и запускает update.sh.
+# Нужны секреты репозитория (Settings → Secrets and variables → Actions):
+#   SERVER_HOST    — IP сервера
+#   SERVER_SSH_KEY — приватный ключ, которому на сервере разрешён только запуск update.sh
+name: Deploy to server
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:        # кнопка «Run workflow» для ручного запуска
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Update bot on server
+        env:
+          SSH_KEY: ${{ secrets.SERVER_SSH_KEY }}
+          HOST: ${{ secrets.SERVER_HOST }}
+        run: |
+          if [ -z "$SSH_KEY" ] || [ -z "$HOST" ]; then
+            echo "::error::Не заданы секреты SERVER_HOST и SERVER_SSH_KEY (см. GITHUB.md)"
+            exit 1
+          fi
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=accept-new \
+              -o ConnectTimeout=20 "ubuntu@$HOST" update
