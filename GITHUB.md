@@ -60,7 +60,7 @@ ssh -T git@github.com
 
 ```bash
 cd ~/tg-anti-delete
-git init -b main
+git init -b main --object-format=sha256   # репозиторий в формате SHA-256
 git remote add origin git@github.com:Bekk-cap1/eyetele_bot.git
 git fetch origin main
 git reset --hard origin/main
